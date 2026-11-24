@@ -3,6 +3,76 @@
 All notable changes to `com.blixstudios.vr-licensing`. Pre-release tags (`vX.Y.Z-pre.N`) are
 test builds for VirtualChainsaw; the final tag is cut only after QA on the headset.
 
+## 1.13.0-pre.1 — 2026-11-23
+
+Minor version: in-app campaigns (spec 08 §6, contract §9). Nothing changes for a simulator that
+only updates the package; the server side is live.
+
+### Fixed — the demo was cut at the build's 900 s although the server said 1800
+
+Headset EE16A1D309 (Aerial Platform build 5, pre.19), server log: first report on 2026-11-20
+07:40:50 already in state `demo_expired` with 0 s on the server; next day 900 s owed at launch and
+900 s more at the expiry, 905 s later. What happened: at the first launch **no request got an
+answer** (the headset has no row before 07:40:50). With no server value and nothing cached, the
+limit was the build's fallback `demoDurationSeconds` = 900, and **nobody asked the server again
+until the demo ended**. The expiry report did get through, its answer said 1800 and the demo
+opened again — after the user had been shown "demo expired" at 15 minutes. The second day began
+with those 900 s used, so it ended 15 minutes in again. No time was counted twice (900 + 900);
+one headset of the 47 on pre.19, the only one whose first report is not a launch report.
+
+- **A status check without answer is asked again** — 5, 10, 20, then every 30 s — until the
+  server has answered once in the run (a report answer counts). The answer is applied to whatever
+  the user is doing: a running demo gets the server's limit without stopping, an expired one
+  opens again if time is left, the welcome line is redrawn, a block or a higher server total
+  takes effect. The report that also failed at launch is sent then, so the headset is registered
+  at the start of its first session instead of at the end.
+- The status answer for **a headset the server does not know** (`found = false`) now also updates
+  the limit when it arrives through the pre-report refresh, and the server's total is then known
+  to be 0: demo time played before the first answer is reported at once, not one launch later.
+- The startup report is sent after the state is decided. It was built before and always said
+  `demo`, also for a headset whose demo was already used up.
+- `get_device_status` goes through the same transport seam as the report (tests).
+- **Not fixed by code**: a first session with no connection at all still ends at the build's
+  fallback. With the server default at 30 minutes, set `demoDurationSeconds = 1800` in each
+  simulator's `LicenseConfig` when it is rebuilt with this version.
+
+### Added — campaign messages
+
+- `get_device_messages(p_device_id, p_product_id, p_locale, p_app_version)` after the licence /
+  entitlement check of every launch (demo path, licensed, subscribed, licence expired), and again
+  when the headset changes segment (demo ended, key redeemed, subscription) or the UI language
+  changes. Never waited for. A report in flight goes first, so the server has the impressions and
+  the demo time before it answers. `rate_limited` is retried once after 31 s.
+- `CampaignCache`: the answer is kept across restarts (PlayerPrefs `vrl_campaigns_<productId>`)
+  and used until `min(ends_at, fetch + cache_ttl_seconds)`; `ends_at` is compared on the server's
+  clock (`server_time`). Offline it respects `impressions_left` (counting what was shown since the
+  answer and what the server had not been told yet), `min_hours_between` and
+  `global_min_hours_between`. A clock set back counts as "just shown". An empty answer empties
+  the cache; an error keeps it.
+- One generic panel (`MessagePanel`): header with the title, body, one button, plus a Close
+  button when the main one opens something. Same style, auto-size and right-to-left handling as
+  the other panels; "Close" in the 16 languages.
+- Placements: `app_start` when the licence modal of the launch has closed (never over the
+  welcome or an expired panel), `demo_expired` before the demo-expired panel, `pause_menu` on
+  `LicenseManager.NotifyPauseMenuOpened()` or when the feedback / plans panel opened from the
+  game is closed. One message per placement and session. An answer that arrives a few seconds
+  late is still shown at `app_start` (10 s) and on an untouched demo-expired panel (20 s).
+- Actions: `dismiss`, `open_feedback`, `open_exit_survey` (only while the survey is still to be
+  answered), `open_plans` only with a `storeSubscriptionSku` and for a headset in the demo path —
+  in a free app it is a dismiss. Unknown actions are a dismiss. The feedback panel can now be
+  opened from the demo-expired panel (only by a message) and comes back to it.
+- Events `campaign_shown` / `campaign_clicked` / `campaign_dismissed` with the campaign id, in the
+  persisted event queue, flushed at once. Pressing a button that only closes is a
+  `campaign_dismissed`; `campaign_clicked` means the button opened something.
+- The demo clock is stopped while a message is open. A change of state under an open message
+  (licence ran out, demo reset) removes it without an event.
+- `LicenseManager` and `LicenseUIBuilder` are `partial` (`LicenseManager.Campaigns.cs`,
+  `LicenseUIBuilder.Message.cs`).
+
+Tests: 318 EditMode tests (284 in pre.19): the stored answer and every cap, the actions,
+the events, the RPC, the manager flow per placement, the message panel in the 16 languages at the
+server's length limits, and the limit retry.
+
 ## 1.12.0-pre.19 — 2026-11-13
 
 > **Do not pin `v1.12.0-pre.18`.** That tag exists on origin but points at commit 97fbd7c, whose

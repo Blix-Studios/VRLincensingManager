@@ -162,6 +162,49 @@ for (see `SupportedLanguages`) falls back to the headset's language in the same 
 
 Unknown license statuses (e.g. `revoked`) deserialize without error and are treated as "not valid" with the server's message; an online re-validation that returns any verdict other than a connection error drops the cached license immediately.
 
+### In-app campaigns (v1.13.0-pre.1)
+
+Messages the team writes in `/admin/engagement` and the app shows by itself: **a title, a body and
+one button** — never a link, an image, a QR or a price. The server decides which headset gets which
+message (product, segment, dates, test mode for internal headsets, frequency caps); the package asks
+`get_device_messages` after the licence check of every launch, without waiting for the answer, and
+does the rest. **A simulator integrates nothing**: updating the package is enough for two of the
+three placements.
+
+| Placement | When it is shown |
+|---|---|
+| `app_start` | Once the licence modal of this launch has closed and the user is in the simulator: the demo was started, or the "licence active" / "subscription active" notice has gone. Never on top of the welcome panel or an expired panel. |
+| `demo_expired` | Before the demo-expired panel (the message first, then the panel with the key field, the plans and the exit survey). |
+| `pause_menu` | When the game says its pause menu was opened — one optional line, `LicenseManager.NotifyPauseMenuOpened()` — or, without that line, when the user closes the feedback or plans panel opened from the game. |
+
+```csharp
+// Optional, e.g. in the OnEnable of the pause menu. Safe in every build; does nothing without a message.
+FindFirstObjectByType<VRLicensing.LicenseManager>()?.NotifyPauseMenuOpened();
+```
+
+- **One message per placement and session**, and what the server allows: `impressions_left`,
+  `min_hours_between` per campaign and `global_min_hours_between` for the headset. The answer is
+  stored (PlayerPrefs, per product) and used until `min(ends_at, fetch + cache_ttl_seconds)`, so
+  the caps and the messages also work on a launch without connection. A clock set back never
+  makes a message available. On an error, offline or `rate_limited`, the stored answer is kept.
+- **Buttons**: `dismiss` closes. `open_plans` opens the plans panel (Meta's checkout) — only in a
+  build with `storeSubscriptionSku`, and only for a headset that is not licensed or subscribed;
+  otherwise it is a dismiss. `open_feedback` opens the feedback panel. `open_exit_survey` opens the
+  one-question survey of the demo-expired panel while it is still to be answered; otherwise it is
+  a dismiss. When the button opens something, a second "Close" button is shown.
+- **Events** (`report_device_session.p_events`, the persisted queue of the store events, sent at
+  once): `campaign_shown`; `campaign_clicked` when the button opens something; `campaign_dismissed`
+  when the message is closed — the Close button, or a button that only closes. Each carries the
+  campaign id and the time, nothing else.
+- While a message is open the demo clock is stopped, like with the feedback and plans panels.
+- The message is drawn with the fonts of the license UI: labels shrink instead of being cut and
+  Arabic / Urdu are laid out right to left. If no font of the project can draw a message, it is
+  not shown and not counted.
+- The texts come in the language the license UI is showing (`LicenseStrings.CurrentLanguage`), or
+  in English when the campaign has no text for it. Changing the language asks again.
+- `LicenseManager.IsCampaignMessageOpen`, `OnCampaignMessageShown(placement)`; in the Editor,
+  `LicenseManager.ClearCampaignCache()` forgets the stored answers.
+
 ### Client branding on decals, banners and UI (v1.12.0-pre.17)
 
 `BrandingDecalApplier`, `BrandingMeshApplier` and `BrandingImageApplier` put the client's logo on a URP
@@ -205,6 +248,13 @@ one line is drawn across its rect rather than not at all. Labels laid out right 
 TextMeshPro applies it the wrong way round there.
 
 ### Device telemetry and demo counting (v1.12.0-pre.16)
+
+> **Demo length (v1.13.0-pre.1).** The server decides it per headset; `demoDurationSeconds` in
+> `LicenseConfig` is only what a headset uses until the server has answered once. Keep it equal to
+> the server default (30 minutes = 1800 at the time of writing): a first session with no connection
+> at all ends at this value. When the first status check gets no answer the package asks again
+> (5, 10, 20, then every 30 s) and applies the answer to the running demo.
+
 
 Every `report_device_session` carries, besides the demo delta:
 
