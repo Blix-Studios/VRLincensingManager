@@ -46,10 +46,36 @@ namespace VRLicensing
 
         public int Count => events.Count;
 
-        /// <summary>True for events that must be reported at once (plans_opened and checkout_*).</summary>
+        /// <summary>True for events that must be reported at once (plans_opened, checkout_* and, v1.13, campaign_*).</summary>
         public static bool IsImmediate(string name)
         {
-            return name == PlansOpened || (name != null && name.StartsWith("checkout_", StringComparison.Ordinal));
+            return name == PlansOpened || (name != null &&
+                (name.StartsWith("checkout_", StringComparison.Ordinal) || name.StartsWith("campaign_", StringComparison.Ordinal)));
+        }
+
+        /// <summary>
+        /// v1.13 — a campaign event (contract §9): name, campaign id and UTC time only, in the
+        /// same persisted queue as the store events.
+        /// </summary>
+        public void EnqueueCampaign(string name, string campaignId, DateTime utcNow)
+        {
+            string at = utcNow.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
+            events.Add("{\"name\":\"" + Escape(name) + "\",\"campaign_id\":\"" + Escape(campaignId ?? "") +
+                       "\",\"at\":\"" + at + "\"}");
+            Trim();
+            Persist();
+        }
+
+        /// <summary>The <c>campaign_id</c> of an event object produced by this class, or null.</summary>
+        public static string CampaignIdOf(string eventJson)
+        {
+            const string marker = "\"campaign_id\":\"";
+            if (string.IsNullOrEmpty(eventJson)) return null;
+            int start = eventJson.IndexOf(marker, StringComparison.Ordinal);
+            if (start < 0) return null;
+            start += marker.Length;
+            int end = eventJson.IndexOf('"', start);
+            return end > start ? eventJson.Substring(start, end - start) : null;
         }
 
         /// <summary>Adds an event. Oldest events are dropped beyond <see cref="MaxEvents"/>.</summary>

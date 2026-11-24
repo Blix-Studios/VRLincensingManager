@@ -190,26 +190,34 @@ namespace VRLicensing
                     p_store_user_id = storeUserId
                 });
 
-            using (var request = BuildRpc("get_device_status", body))
+            // v1.13: through SendRpc like the report, so tests can stand in for the server.
+            RpcResponse response = null;
+            yield return SendRpc("get_device_status", body, r => response = r);
+
+            if (response == null || !response.IsSuccess)
             {
-                yield return request.SendWebRequest();
-
-                if (request.result != UnityWebRequest.Result.Success)
-                {
-                    onError?.Invoke($"Device status check failed: {request.error}");
-                    yield break;
-                }
-
-                try
-                {
-                    var status = JsonUtility.FromJson<DeviceStatus>(request.downloadHandler.text);
-                    onSuccess?.Invoke(status);
-                }
-                catch (Exception e)
-                {
-                    onError?.Invoke($"Error parsing device status: {e.Message}");
-                }
+                string why = response == null ? "no answer"
+                    : !string.IsNullOrEmpty(response.error) ? response.error : "HTTP " + response.httpCode;
+                onError?.Invoke($"Device status check failed: {why}");
+                yield break;
             }
+
+            DeviceStatus status;
+            try
+            {
+                status = JsonUtility.FromJson<DeviceStatus>(response.body);
+            }
+            catch (Exception e)
+            {
+                onError?.Invoke($"Error parsing device status: {e.Message}");
+                yield break;
+            }
+            if (status == null)
+            {
+                onError?.Invoke("Error parsing device status: empty answer");
+                yield break;
+            }
+            onSuccess?.Invoke(status);
         }
 
         // ────────────────────────────────────────────────────────────────────
@@ -336,6 +344,59 @@ namespace VRLicensing
                 }
                 onDone?.Invoke(AppFeedback.ParseResult(request.downloadHandler.text));
             }
+        }
+
+        // ────────────────────────────────────────────────────────────────────
+        // In-app campaigns (v1.13, contract §9). Read-only on the server; the
+        // device id, the product, the UI language and the app version — never
+        // a user id. One call per headset x product per 30 s (rate_limited).
+        // ────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Asks <c>get_device_messages</c> for the campaign messages of this headset.
+        /// <paramref name="onAnswer"/> receives the server's answer, also a refusal
+        /// (<c>ok = false</c> with its error code); <paramref name="onError"/> is "no usable
+        /// answer" (offline, timeout, 5xx, function missing). In both failure cases the caller
+        /// keeps its cache.
+        /// </summary>
+        public IEnumerator GetDeviceMessages(int productId, string locale, string appVersion,
+            Action<DeviceMessagesAnswer> onAnswer, Action<string> onError)
+        {
+            string body = JsonUtility.ToJson(new ReqDeviceMessages
+            {
+                p_device_id = SystemInfo.deviceUniqueIdentifier,
+                p_product_id = productId,
+                p_locale = locale ?? "",
+                p_app_version = appVersion ?? ""
+            });
+
+            RpcResponse response = null;
+            yield return SendRpc("get_device_messages", body, r => response = r);
+
+            if (response == null || !response.IsSuccess)
+            {
+                string why = response == null ? "no answer"
+                    : !string.IsNullOrEmpty(response.error) ? response.error : "HTTP " + response.httpCode;
+                onError?.Invoke(why);
+                yield break;
+            }
+
+            DeviceMessagesAnswer answer = null;
+            try
+            {
+                answer = JsonUtility.FromJson<DeviceMessagesAnswer>(response.body);
+            }
+            catch (Exception e)
+            {
+                onError?.Invoke("unreadable answer: " + e.Message);
+                yield break;
+            }
+            if (answer == null)
+            {
+                onError?.Invoke("empty answer");
+                yield break;
+            }
+            onAnswer?.Invoke(answer);
         }
 
         // ────────────────────────────────────────────────────────────────────
@@ -497,6 +558,15 @@ namespace VRLicensing
         public string p_license_key;
         public int p_product_id;
         public string p_device_id;
+    }
+
+    [Serializable]
+    internal class ReqDeviceMessages
+    {
+        public string p_device_id;
+        public int p_product_id;
+        public string p_locale;
+        public string p_app_version;
     }
 
     [Serializable]

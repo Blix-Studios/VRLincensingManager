@@ -189,6 +189,11 @@ namespace VRLicensing.Tests
             var licExpMsg = root.GetComponentsInChildren<TextMeshProUGUI>(true).FirstOrDefault(l => l.name == "LicExpMsg");
             MethodInfo licenseExpiredMessage = typeof(LicenseUIBuilder).GetMethod("LicenseExpiredMessage", Private);
 
+            // v1.13: the campaign message panel, with texts as long as the server accepts
+            // (title 60, body 280, button 24 characters), in the language under test.
+            typeof(LicenseUIBuilder).GetField("isPositioned", Private).SetValue(builder, true);
+            builder.ShowMessage(LongestMessage(LicenseStrings.CurrentLanguage), showClose: true, fromDemo: false);
+
             var overlay = root.GetComponentsInChildren<RectTransform>(true).First(t => t.name == "Overlay");
             overlay.gameObject.SetActive(true);
             var panels = new List<Transform>();
@@ -235,6 +240,34 @@ namespace VRLicensing.Tests
                 }
             }
             return findings;
+        }
+
+        /// <summary>A campaign message at the server's length limits, made of real texts of the language.</summary>
+        internal static CampaignMessage LongestMessage(string lang)
+        {
+            string a = LicenseStrings.Get(LicenseStrings.Key.WelcomeSubtitle, lang);
+            string b = LicenseStrings.Get(LicenseStrings.Key.ClockTampered, lang);
+            string c = LicenseStrings.Get(LicenseStrings.Key.EntitlementBlocked, lang);
+            string d = LicenseStrings.Thanks(lang);
+            string body = b + " " + c + " " + a + " " + d;
+            while (body.Length < 280) body += " " + b;
+            return new CampaignMessage
+            {
+                campaign_id = "11111111-1111-4111-8111-111111111111",
+                placement = CampaignPlacement.AppStart,
+                action = CampaignAction.OpenFeedback,
+                locale = lang,
+                title = Cut(a + " " + d + " " + a, 60),
+                body = Cut(body, 280),
+                button_label = Cut(LicenseStrings.Send(lang) + " " + LicenseStrings.Skip(lang) + " " + LicenseStrings.Back(lang) + " " + LicenseStrings.Send(lang), 24),
+                impressions_left = 1,
+            };
+        }
+
+        private static string Cut(string text, int max)
+        {
+            text = text.Replace("\n", " ").Replace("{0}", "VR").Replace("{1}", "VR");
+            return (text.Length > max ? text.Substring(0, max) : text).Trim();
         }
 
         private static string Short(string text)

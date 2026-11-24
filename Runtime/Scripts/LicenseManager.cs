@@ -47,7 +47,7 @@ namespace VRLicensing
     /// and, in store builds (v1.12), the store platform (entitlement check + subscriptions).
     /// Attach this to the LicenseGateUI prefab.
     /// </summary>
-    public class LicenseManager : MonoBehaviour
+    public partial class LicenseManager : MonoBehaviour
     {
         [Header("References (Auto-populated)")]
         [SerializeField] private SupabaseClient supabaseClient;
@@ -259,6 +259,8 @@ namespace VRLicensing
             if (storeEvents.Count > 0)
                 Debug.Log($"[VR Licensing] {storeEvents.Count} store event(s) pending from a previous session; they go out with the first report.");
 
+            InitCampaigns(); // v1.13: stored campaign answers (spec 08 §6)
+
             // Development builds only: the raw id the RPCs send and the privacy code derived from
             // it, so the server-side hash (over device_registry.device_unique_id) can be checked
             // character by character against a real headset. Never logged in release builds.
@@ -284,6 +286,7 @@ namespace VRLicensing
             {
                 demoManager.OnDemoExpired -= HandleDemoExpired;
             }
+            LicenseStrings.LanguageChanged -= OnCampaignLanguageChanged;
         }
 
         /// <summary>
@@ -424,59 +427,35 @@ namespace VRLicensing
                 OnLicenseExpired?.Invoke();
                 // Send telemetry even on expired license launch
                 StartCoroutine(SendStartupTelemetry(null));
+                FetchCampaignMessages();
                 yield break;
             }
 
             // Step 3: Server-side device check (anti-factory-reset protection)
-            bool serverDemoBlocked = false;
-            float serverDemoUsed = 0f;
+            bool statusAnswered = false;
 
             yield return supabaseClient.GetDeviceStatus(
                 config.productId,
                 storeUserId, // null until the server verified a store account (phase B)
                 (status) => {
-                    float limitWhenCounted = EffectiveDemoLimitSeconds; // before this answer changes it
-                    AdoptServerDemoLimit(status); // also when found=false: the server's resolved default (spec 10 §4)
-                    if (status != null && status.found)
-                    {
-                        serverDemoBlocked = status.demo_blocked;
-                        demoBlockedByServer = status.demo_blocked;
-                        serverDemoUsed = status.demo_used_seconds;
-                        serverReportedDemo = status.demo_used_seconds;
-                        serverDemoTotalKnown = true;
-                        ApplyServerDemoReset(status);
-                        NoteDemoResetAt(status);
-                        ActivePromo = (status.promo != null && status.promo.IsValid) ? status.promo : null;
-
-                        // Server ahead: trust it. Local ahead: unreported demo time is kept, an
-                        // over-count above the limit is replaced by the server total (pre.16).
-                        ReconcileLocalDemoWithStatus(status, limitWhenCounted);
-
-                        Debug.Log($"[VR Licensing] Server device check: demo_used={status.demo_used_seconds}s, " +
-                            $"blocked={status.demo_blocked}, sessions={status.session_count}");
-                    }
+                    statusAnswered = true;
+                    ApplyDeviceStatus(status);
                 },
                 (error) => {
                     Debug.LogWarning($"[VR Licensing] Server device check failed (using local data): {error}");
                 }
             );
 
-            // Send startup telemetry (every launch)
-            StartCoroutine(SendStartupTelemetry(null));
-
             // Step 4: Check demo status (combining server + local data)
-            if (serverDemoBlocked)
+            if (demoBlockedByServer)
             {
                 Debug.Log("[VR Licensing] Device demo has been blocked by admin.");
                 isLicenseExpiry = false;
                 isStoreExpiry = false;
                 SetState(LicenseState.Expired, forceUpdate: true);
                 OnDemoExpired?.Invoke();
-                yield break;
             }
-
-            float demoUsed = Mathf.Max(SecureLicenseStorage.GetDemoUsedSeconds(), serverDemoUsed);
-            if (demoUsed >= EffectiveDemoLimitSeconds)
+            else if (SecureLicenseStorage.GetDemoUsedSeconds() >= EffectiveDemoLimitSeconds)
             {
                 // Demo fully expired — must enter license key
                 Debug.Log("[VR Licensing] Demo expired. Awaiting license key.");
@@ -491,6 +470,139 @@ namespace VRLicensing
                 Debug.Log("[VR Licensing] Showing welcome panel.");
                 SetState(LicenseState.Unlicensed, forceUpdate: true);
             }
+
+            // Startup report (every launch). v1.13: sent once the state is known — before, it
+            // was built ahead of step 4 and always said "demo", also on an expired headset.
+            StartCoroutine(SendStartupTelemetry(null));
+
+            // v1.13: without an answer the limit in force is the cached one or the build's
+            // fallback. Keep asking until the server has answered once in this run.
+            if (!statusAnswered) StartCoroutine(AskServerUntilAnswered());
+
+            FetchCampaignMessages(); // v1.13: never blocks the start (contract §9)
+        }
+
+        /// <summary>
+        /// Everything a <c>get_device_status</c> answer changes, at launch or later: the demo
+        /// limit (also for a headset the server does not know yet), the server's demo total, the
+        /// admin block and reset, the promotion, and the local total reconciled with the
+        /// server's. Returns true when the local total was lowered to the server's.
+        /// </summary>
+        private bool ApplyDeviceStatus(DeviceStatus status)
+        {
+            if (status == null) return false;
+            float limitWhenCounted = EffectiveDemoLimitSeconds; // before this answer changes it
+            AdoptServerDemoLimit(status); // also when found=false: the server's resolved default (spec 10 §4)
+
+            if (!status.found)
+            {
+                // v1.13: a headset the server has no row for has no demo time there. Until 1.12
+                // the assumption "the server already has the local total" was kept in this case,
+                // and demo time played before the first answer was only reported one launch later.
+                serverReportedDemo = 0f;
+                serverDemoTotalKnown = true;
+                demoBlockedByServer = false;
+                return false;
+            }
+
+            demoBlockedByServer = status.demo_blocked;
+            serverReportedDemo = status.demo_used_seconds;
+            serverDemoTotalKnown = true;
+            bool reset = ApplyServerDemoReset(status);
+            NoteDemoResetAt(status);
+            ActivePromo = (status.promo != null && status.promo.IsValid) ? status.promo : null;
+
+            // Server ahead: trust it. Local ahead: unreported demo time is kept, an
+            // over-count above the limit is replaced by the server total (pre.16).
+            bool lowered = ReconcileLocalDemoWithStatus(status, limitWhenCounted);
+
+            Debug.Log($"[VR Licensing] Server device check: demo_used={status.demo_used_seconds}s, " +
+                $"blocked={status.demo_blocked}, sessions={status.session_count}");
+            return reset || lowered;
+        }
+
+        /// <summary>True in the states where the demo length matters: welcome, demo, demo expired.</summary>
+        private bool InDemoPath =>
+            CurrentState == LicenseState.Unlicensed || CurrentState == LicenseState.Demo ||
+            (CurrentState == LicenseState.Expired && !isLicenseExpiry && !isStoreExpiry);
+
+        /// <summary>
+        /// v1.13 — the status check of this launch got no answer, so the demo limit in force is
+        /// the cached one or, on a first launch, the build's fallback. Ask again (5, 10, 20, then
+        /// every 30 s) until the server has answered once in this run — a report answer counts —
+        /// and apply the answer to whatever the user is doing: a running demo gets the real
+        /// limit without stopping, an expired one opens again if time is left.
+        /// Field case (headset EE16A1D309, Aerial build 5, 2026-11-20): no request was answered
+        /// at launch, the demo ran against the build's 900 s and ended there with the server at
+        /// 1800; the answer that raised the limit only came with the expiry report.
+        /// </summary>
+        private IEnumerator AskServerUntilAnswered()
+        {
+            int attempt = 0;
+            while (DemoLimit.ShouldKeepAsking(serverDemoLimit, InDemoPath))
+            {
+                yield return new WaitForSecondsRealtime(DemoLimit.RetryDelaySeconds(attempt++));
+                if (!DemoLimit.ShouldKeepAsking(serverDemoLimit, InDemoPath)) yield break;
+
+                bool answered = false;
+                bool lowered = false;
+                yield return supabaseClient.GetDeviceStatus(config.productId, storeUserId,
+                    status => { answered = true; lowered = ApplyDeviceStatus(status); },
+                    error => { });
+                if (!answered) continue;
+
+                Debug.Log($"[VR Licensing] The server answered on attempt {attempt + 1} of this run: " +
+                          $"demo limit {EffectiveDemoLimitSeconds:F0}s.");
+                ApplyLateDeviceStatus(lowered);
+                yield break;
+            }
+        }
+
+        /// <summary>
+        /// Brings the state in line with a status answer that arrived after the first screen was
+        /// shown. A running demo needs nothing here: its limit was updated in place and it ends
+        /// by itself if the totals now say so.
+        /// </summary>
+        private void ApplyLateDeviceStatus(bool localTotalLowered)
+        {
+            if (!InDemoPath) return;
+
+            if (demoBlockedByServer)
+            {
+                if (CurrentState != LicenseState.Expired)
+                {
+                    Debug.Log("[VR Licensing] Device demo has been blocked by admin.");
+                    if (demoManager != null) demoManager.StopDemo();
+                    plansPausedDemo = false;
+                    isLicenseExpiry = false;
+                    isStoreExpiry = false;
+                    SetState(LicenseState.Expired, forceUpdate: true);
+                    sessionTracker.StopTracking();
+                    OnDemoExpired?.Invoke();
+                }
+            }
+            else if (CurrentState == LicenseState.Unlicensed &&
+                     SecureLicenseStorage.GetDemoUsedSeconds() >= EffectiveDemoLimitSeconds)
+            {
+                Debug.Log("[VR Licensing] Demo expired (server total). Awaiting license key.");
+                isLicenseExpiry = false;
+                isStoreExpiry = false;
+                SetState(LicenseState.Expired, forceUpdate: true);
+                OnDemoExpired?.Invoke();
+            }
+            else if (CurrentState == LicenseState.Expired)
+            {
+                // A raised limit already reopened it inside AdoptServerDemoLimit.
+                if (localTotalLowered) ReopenDemoIfAvailable("server demo total adopted");
+            }
+            else if (CurrentState == LicenseState.Unlicensed && uiBuilder != null)
+            {
+                uiBuilder.RefreshDemoInfo(); // "x min remaining of y min" with the real limit
+            }
+
+            // The startup report did not arrive either: register the headset and send what is owed.
+            StartCoroutine(ReportDemoUsage(cachedLicense?.license_key));
+            FetchCampaignMessages();
         }
 
         #region Store platform (v1.12)
@@ -671,6 +783,7 @@ namespace VRLicensing
 
             // No branding for individual subscribers. Report the session (and pending events).
             StartCoroutine(ReportDemoUsage(null));
+            FetchCampaignMessages(); // v1.13: this headset is "subscribed" from now on
         }
 
         /// <summary>
@@ -954,6 +1067,7 @@ namespace VRLicensing
 
             // Report session to server (delta since last report; refreshes last_license_key)
             StartCoroutine(ReportDemoUsage(license.license_key));
+            FetchCampaignMessages(); // v1.13: after the licence check, never waited for
         }
 
         /// <summary>
@@ -1148,6 +1262,8 @@ namespace VRLicensing
                 clockGuard.UpdateHighestKnownTime();
             }
 
+            TickCampaigns(); // v1.13: app_start, once the licence modal has closed
+
             // v1.12.0-pre.16: the demo clock may only run in Demo state. Every path out of Demo
             // already stops it; this is the net under them (it also persists what was counted).
             if (demoManager != null && demoManager.IsRunning && CurrentState != LicenseState.Demo)
@@ -1247,6 +1363,7 @@ namespace VRLicensing
                     Debug.Log("[VR Licensing] Plans closed — demo resumed.");
                     SetState(LicenseState.Demo, forceUpdate: true);     // modal hidden, HUD back
                     demoManager.StartDemo(EffectiveDemoLimitSeconds); // re-checks the limit
+                    TryShowCampaign(CampaignPlacement.PauseMenu, exceptAction: CampaignAction.OpenPlans);
                 }
                 return;
             }
@@ -1357,10 +1474,18 @@ namespace VRLicensing
         /// stopwatch pauses until <see cref="CloseFeedback"/>. Ignored while the modal already
         /// shows an expiry panel or while the plans panel is open.
         /// </summary>
-        public void ShowFeedback()
+        public void ShowFeedback() => ShowFeedback(fromCampaign: false);
+
+        /// <summary>
+        /// <paramref name="fromCampaign"/>: opened by a campaign message's button (v1.13), which
+        /// may also happen on the demo-expired panel; closing it goes back to that panel.
+        /// </summary>
+        private void ShowFeedback(bool fromCampaign)
         {
             if (uiBuilder == null || feedbackOpen) return;
-            if (CurrentState == LicenseState.Expired || CurrentState == LicenseState.ClockTampered || plansPausedDemo)
+            bool expiredDemo = CurrentState == LicenseState.Expired && !isLicenseExpiry;
+            if ((CurrentState == LicenseState.Expired && !(fromCampaign && expiredDemo)) ||
+                CurrentState == LicenseState.ClockTampered || plansPausedDemo)
             {
                 Debug.Log($"[VR Licensing] ShowFeedback ignored in state {CurrentState}.");
                 return;
@@ -1393,12 +1518,18 @@ namespace VRLicensing
                     Debug.Log("[VR Licensing] Feedback closed — demo resumed.");
                     SetState(LicenseState.Demo, forceUpdate: true);
                     demoManager.StartDemo(EffectiveDemoLimitSeconds);
+                    TryShowCampaign(CampaignPlacement.PauseMenu, exceptAction: CampaignAction.OpenFeedback);
                 }
                 return;
             }
 
             if (CurrentState == LicenseState.Unlicensed) uiBuilder.ShowWelcome();
-            else uiBuilder.HideAll();
+            else if (CurrentState == LicenseState.Expired) UpdateUI(CurrentState); // opened from a campaign message
+            else
+            {
+                uiBuilder.HideAll();
+                TryShowCampaign(CampaignPlacement.PauseMenu, exceptAction: CampaignAction.OpenFeedback);
+            }
         }
 
         /// <summary>Editor/test helper: forget the exit-survey answer so the panel asks again.</summary>
@@ -1511,6 +1642,9 @@ namespace VRLicensing
         {
             if (uiBuilder == null) return;
 
+            // v1.13: a campaign message never survives a change of state under it.
+            AbandonCampaignMessage();
+
             // The demo countdown HUD is only visible while in Demo state.
             if (state != LicenseState.Demo) uiBuilder.HideDemoTimer();
 
@@ -1537,7 +1671,11 @@ namespace VRLicensing
                     if (isLicenseExpiry)
                         uiBuilder.ShowLicenseExpired(isStoreExpiry, licenseInvalidReason);
                     else
-                        uiBuilder.ShowDemoExpired();
+                    {
+                        demoExpiredPanelAt = Time.realtimeSinceStartup;
+                        if (!TryShowCampaign(CampaignPlacement.DemoExpired)) // v1.13: the message first, then the panel
+                            uiBuilder.ShowDemoExpired();
+                    }
                     break;
                 case LicenseState.ClockTampered:
                     uiBuilder.ShowError(LicenseStrings.Get(LicenseStrings.Key.ClockTampered));
@@ -1562,6 +1700,7 @@ namespace VRLicensing
             sessionTracker.StopTracking();
             // Push the demo time consumed this session to the server immediately.
             StartCoroutine(ReportDemoUsage(cachedLicense?.license_key));
+            FetchCampaignMessages(); // v1.13: after that report the headset is "demo_expired" for the server
             OnDemoExpired?.Invoke();
         }
 
@@ -1699,17 +1838,9 @@ namespace VRLicensing
                     (status) =>
                     {
                         serverTotalRefreshed = true;
-                        if (status != null && status.found)
-                        {
-                            float limitWhenCounted = EffectiveDemoLimitSeconds;
-                            serverReportedDemo = status.demo_used_seconds;
-                            serverDemoTotalKnown = true;
-                            ApplyServerDemoReset(status);
-                            NoteDemoResetAt(status);
-                            bool lowered = ReconcileLocalDemoWithStatus(status, limitWhenCounted);
-                            AdoptServerDemoLimit(status);
-                            if (lowered) ReopenDemoIfAvailable("server demo total adopted");
-                        }
+                        // v1.13: the same handling as at launch — the limit is adopted also
+                        // for a headset the server does not know yet (found = false).
+                        if (ApplyDeviceStatus(status)) ReopenDemoIfAvailable("server demo total adopted");
                         Debug.Log($"[VR Licensing] Unconfirmed report: server total refreshed ({serverReportedDemo:F0}s).");
                     },
                     (error) => Debug.LogWarning("[VR Licensing] Unconfirmed report and the server total could not be " +
@@ -1736,6 +1867,7 @@ namespace VRLicensing
                 (status) =>
                 {
                     reportLedger.Confirm(entry);
+                    campaigns?.EventsDelivered(events); // v1.13: the server has counted these impressions
                     if (status != null)
                     {
                         serverReportedDemo = status.demo_used_seconds;

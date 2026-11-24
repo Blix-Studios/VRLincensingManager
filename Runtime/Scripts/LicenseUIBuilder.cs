@@ -13,7 +13,7 @@ namespace VRLicensing
     /// Creates a World-Space Canvas compatible with VR (XR Interaction Toolkit)
     /// and desktop/Editor environments.
     /// </summary>
-    public class LicenseUIBuilder : MonoBehaviour
+    public partial class LicenseUIBuilder : MonoBehaviour
     {
         // ─────────────────────── Design Constants ───────────────────────
         // Modal scale sized for readability from 2m in-headset: at 0.0018 the 1000px canvas
@@ -289,6 +289,7 @@ namespace VRLicensing
         {
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             if (feedbackPanel != null) feedbackPanel.SetActive(false);
             if (plansPanel != null) plansPanel.SetActive(false);
             welcomePanel.SetActive(true);
@@ -301,6 +302,16 @@ namespace VRLicensing
             RefreshBoundTexts();
             RefreshWelcomeInfo();
             RefreshDeviceCodes();
+        }
+
+        /// <summary>
+        /// v1.13: the demo limit changed while the welcome panel is open (the server answered
+        /// after the panel was shown): redraw "x min remaining of y min".
+        /// </summary>
+        public void RefreshDemoInfo()
+        {
+            if (welcomePanel != null && welcomePanel.activeSelf && welcomeBtnContainer != null && welcomeBtnContainer.activeSelf)
+                RefreshWelcomeInfo();
         }
 
         /// <summary>"Free demo: 14 min remaining of 15 min" in the UI language (v1.12.0-pre.14).</summary>
@@ -355,6 +366,7 @@ namespace VRLicensing
         {
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             if (feedbackPanel != null) feedbackPanel.SetActive(false);
             if (plansPanel != null) plansPanel.SetActive(false);
             welcomePanel.SetActive(false);
@@ -373,10 +385,15 @@ namespace VRLicensing
         /// Shows the Demo Expired panel: license-key column, plus (store builds) the Meta
         /// subscription plans, or (direct APKs) the purchase CTA / organisation hint.
         /// </summary>
-        public void ShowDemoExpired()
+        public void ShowDemoExpired() => ShowDemoExpired(skipSurvey: false);
+
+        /// <param name="skipSurvey">v1.13: show the columns at once (a campaign message's "plans" button
+        /// led here); the exit survey is asked the next time the panel opens.</param>
+        public void ShowDemoExpired(bool skipSurvey)
         {
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             if (feedbackPanel != null) feedbackPanel.SetActive(false);
             if (plansPanel != null) plansPanel.SetActive(false);
             welcomePanel.SetActive(false);
@@ -392,7 +409,7 @@ namespace VRLicensing
 
             // v1.12.0-pre.9: one-question exit survey before the columns, once per headset and
             // product (asked again only after an admin demo reset — LicenseManager decides).
-            if (expSurvey != null && manager != null && manager.ShouldAskExitSurvey()) ShowExitSurvey();
+            if (!skipSurvey && expSurvey != null && manager != null && manager.ShouldAskExitSurvey()) ShowExitSurvey();
             else ShowExpiredBody();
         }
 
@@ -418,6 +435,7 @@ namespace VRLicensing
         {
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             if (feedbackPanel != null) feedbackPanel.SetActive(false);
             if (plansPanel != null) plansPanel.SetActive(false);
             welcomePanel.SetActive(false);
@@ -622,6 +640,7 @@ namespace VRLicensing
             BuildLicenseExpiredPanel();
             BuildPlansPanel();
             BuildFeedbackPanel();
+            BuildMessagePanel(); // v1.13: campaign messages
             BuildSuccessPanel();
             BuildDemoTimer();
 
@@ -1259,6 +1278,7 @@ namespace VRLicensing
             if (feedbackPanel == null) return;
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             welcomePanel.SetActive(false);
             keyInputPanel.SetActive(false);
             demoExpiredPanel.SetActive(false);
@@ -1618,6 +1638,7 @@ namespace VRLicensing
             if (plansPanel == null) return;
             EnsurePositioned();
             overlayPanel.SetActive(true);
+            HideMessage();
             if (feedbackPanel != null) feedbackPanel.SetActive(false);
             welcomePanel.SetActive(false);
             keyInputPanel.SetActive(false);
@@ -3059,6 +3080,7 @@ namespace VRLicensing
             // The success panel lives inside the overlay — make sure it's visible
             // (in the cached-license path the overlay was never shown).
             overlayPanel.SetActive(true);
+            HideMessage();
             welcomePanel.SetActive(false);
             keyInputPanel.SetActive(false);
             demoExpiredPanel.SetActive(false);

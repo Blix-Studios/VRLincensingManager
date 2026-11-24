@@ -282,6 +282,12 @@ namespace VRLicensing
             { "en", "Skip" }, { "es", "Omitir" }, { "fr", "Passer" }, { "de", "Überspringen" }, { "it", "Salta" },
             { "pt", "Pular" }, { "ru", "Пропустить" }, { "zh", "跳过" }, { "hi", "छोड़ें" }, { "fi", "Ohita" }, { "sv", "Hoppa över" }, { "nl", "Overslaan" },
         };
+        // v1.13: the close button of a campaign message.
+        private static readonly Dictionary<string, string> CloseLabels = new Dictionary<string, string>
+        {
+            { "en", "Close" }, { "es", "Cerrar" }, { "fr", "Fermer" }, { "de", "Schließen" }, { "it", "Chiudi" },
+            { "pt", "Fechar" }, { "ru", "Закрыть" }, { "zh", "关闭" }, { "hi", "बंद करें" }, { "fi", "Sulje" }, { "sv", "Stäng" }, { "nl", "Sluiten" },
+        };
         private static readonly Dictionary<string, string> ChooseCategoryLines = new Dictionary<string, string>
         {
             { "en", "Choose a category first." }, { "es", "Elige primero una categoría." }, { "fr", "Choisissez d'abord une catégorie." },
@@ -417,6 +423,8 @@ namespace VRLicensing
         public static string TextPlaceholder(string language = null) => Pick(TextPlaceholders, language ?? CurrentLanguage);
         public static string Send(string language = null) => Pick(SendLabels, language ?? CurrentLanguage);
         public static string Skip(string language = null) => Pick(SkipLabels, language ?? CurrentLanguage);
+        /// <summary>"Close" — the close button of a campaign message (v1.13).</summary>
+        public static string Close(string language = null) => Pick(CloseLabels, language ?? CurrentLanguage);
         public static string ChooseCategory(string language = null) => Pick(ChooseCategoryLines, language ?? CurrentLanguage);
         public static string Thanks(string language = null) => Pick(ThanksLines, language ?? CurrentLanguage);
         public static string SendFailed(string language = null) => Pick(SendFailedLines, language ?? CurrentLanguage);
