@@ -175,10 +175,10 @@ three placements.
 |---|---|
 | `app_start` | Once the licence modal of this launch has closed and the user is in the simulator: the demo was started, or the "licence active" / "subscription active" notice has gone. Never on top of the welcome panel or an expired panel. |
 | `demo_expired` | Before the demo-expired panel (the message first, then the panel with the key field, the plans and the exit survey). |
-| `pause_menu` | When the game says its pause menu was opened — one optional line, `LicenseManager.NotifyPauseMenuOpened()` — or, without that line, when the user closes the feedback or plans panel opened from the game. |
+| `pause_menu` | When the game says its pause menu was opened — one line in the host, `LicenseManager.NotifyPauseMenuOpened()` (step 2 of "Migrating a simulator to 1.13" in the CHANGELOG) — or, without that line, when the user closes the feedback or plans panel opened from the game. |
 
 ```csharp
-// Optional, e.g. in the OnEnable of the pause menu. Safe in every build; does nothing without a message.
+// In the OnEnable of the pause menu's root object (or wherever the game shows the menu). Safe in every build; does nothing without a message.
 FindFirstObjectByType<VRLicensing.LicenseManager>()?.NotifyPauseMenuOpened();
 ```
 

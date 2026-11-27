@@ -8,6 +8,47 @@ test builds for VirtualChainsaw; the final tag is cut only after QA on the heads
 Minor version: in-app campaigns (spec 08 §6, contract §9). Nothing changes for a simulator that
 only updates the package; the server side is live.
 
+### Migrating a simulator to 1.13
+
+Two changes in the host project when it moves to this version (decided 2026-11-27); nothing else
+is required.
+
+1. **`demoDurationSeconds = 1800`** in the simulator's `LicenseConfig` (every `LicenseConfig.*`
+   asset of a multi-app project, and the copy in `Assets/Resources`). The server decides the demo
+   length per headset — 30 minutes by default since 2026-11-17 — and this value is only what a
+   headset uses until the server has answered once. A first session without any connection ends
+   at it, so it has to say the same as the server: 1800, not the 900 the builds carry today.
+2. **`LicenseManager.NotifyPauseMenuOpened()` where the game opens its pause menu**, so campaigns
+   with the `pause_menu` placement are shown at that moment. The simplest place is the `OnEnable`
+   of the pause menu's root object (or the method that shows the menu):
+
+   ```csharp
+   using UnityEngine;
+   using VRLicensing;
+
+   /// <summary>On the root object of the pause menu.</summary>
+   public class PauseMenuCampaignHook : MonoBehaviour
+   {
+       private LicenseManager manager;
+
+       private void OnEnable()
+       {
+           if (manager == null) manager = FindFirstObjectByType<LicenseManager>();
+           if (manager != null) manager.NotifyPauseMenuOpened();
+       }
+   }
+   ```
+
+   The call is safe in every build and state: it does nothing when this headset has no message
+   for that placement, when one was already shown in the session, or while a licence panel is
+   up. Without it the package still shows a `pause_menu` message when the user closes the
+   feedback or plans panel opened from the game, which is later and less often.
+
+**No other change is mandatory for the host.** `app_start` and `demo_expired` messages, the
+cache, the caps, the events and the demo-limit retry work by updating the package. The existing
+wiring (`ShowPlans()`, `ShowFeedback()`, `LicenseManager.AppVersion`, the branding appliers) is
+unchanged, and no API was removed or renamed.
+
 ### Fixed — the demo was cut at the build's 900 s although the server said 1800
 
 Headset EE16A1D309 (Aerial Platform build 5, pre.19), server log: first report on 2026-11-20
@@ -33,8 +74,7 @@ one headset of the 47 on pre.19, the only one whose first report is not a launch
   `demo`, also for a headset whose demo was already used up.
 - `get_device_status` goes through the same transport seam as the report (tests).
 - **Not fixed by code**: a first session with no connection at all still ends at the build's
-  fallback. With the server default at 30 minutes, set `demoDurationSeconds = 1800` in each
-  simulator's `LicenseConfig` when it is rebuilt with this version.
+  fallback, so the fallback must be the server default — step 1 of the migration below.
 
 ### Added — campaign messages
 
